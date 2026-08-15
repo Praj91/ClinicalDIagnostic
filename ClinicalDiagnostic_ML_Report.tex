@@ -1,0 +1,863 @@
+\documentclass[11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage{geometry}
+\geometry{a4paper, margin=1in}
+\usepackage{amsmath, amsfonts, amssymb}
+\usepackage{bm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{tabularx}
+\usepackage[percent]{overpic}
+\usepackage{array}
+
+\title{A Multi-Layer Machine Learning Framework for Diagnostic Lab Market Intelligence: A Public Data Approach}
+\author{
+Group 151\\
+Prajwal Paudel
+}
+\date{May 03, 2026}
+
+\begin{document}
+\maketitle
+
+\section{Problem Statement}
+\qquad Laboratory Diagnostic manufacturers follow a ``razor-blade" model where revenue is driven by recurring reagent sales for proprietary analyzers. Predicting customer behavior—such as account expansion or churn—is critical for supply chain management and sales targeting. 
+
+While manufacturers may have internal usage data on their instrument usage, this project proposes a framework using public Centers for Medicare and Medicaid Services (CMS) data to model the diagnostic laboratory market. The public datasets provides assays run and billed to CMS by each registered lab within Unites States. Additionally, there are periodic updates to the datasets which enables longitudinal tracking of laboratory behavior. By analyzing provider-level assay volumes (assays), we can segment laboratories, detect ``behavioral drift" that signals a transition in a lab's clinical focus or business health and make prediction about assay volumes, sudden change in laboratory behavior and general population and economical change in disease testing/screening relevant to public heath.
+
+\section{Data Sources and Integration}
+\qquad This framework integrates three distinct CMS datasets to simulate a comprehensive laboratory 360-view:
+\begin{enumerate}
+    \item \textbf{CMS Medicare Physician \& Other Practitioners \- by Provider and Service (MPOP):} Provides the core $14340 \times 1080$ matrix where $14340$ is the NPI (Labs/Account) and $1080$ is the HCPCS code (Assay) volume. Data provides annual summary. Data from 2018-2023 used. 2018 used as baseline.
+    \raggedright{\textit{Source: \url{https://data.cms.gov/provider-summary-by-type-of-service/medicare-physician-other-practitioners/medicare-physician-other-practitioners-by-provider-and-service}}}
+    \item \textbf{National Provider Identifier Standard (NPI):} Provides National Plan and Provider Enumeration System (NPPES) facility metadata (Provider info, Location, Enumeration and Deactivation Dates) between 2005 to 2026.
+    \textit{Source: \url{https://download.cms.gov/nppes/NPI\_Files.html}}
+    \item \textbf{CMS Clinical Laboratory Fee Schedule (CLFS):} Provides quarterly data of Healthcare Common Procedure Coding System (HCPCS) code and associated Medicare payment amount in USD. Used to decode HCPCS code and calculate the economic weight (Revenue at Risk) of specific assays.
+    \textit{Source: \url{https://www.cms.gov/medicare/payment/fee-schedules/clinical-laboratory-fee-schedule-clfs}}
+\end{enumerate}
+
+\section{Proposed Methodology}
+ Initially, MPOP data was pivoted to aggregate sum of assay volume per HCPCS code for each NPI lab i.e assay utilization matrix. Then data was scaled and log1p transformed followed by four stages of processing to develop a predictive model of lab behavior. The 2018 MPOP data was used as baseline. 
+ The proposed pipeline processes these multi-source data points through four stages as shown in Figure ~\ref{fig:pipelinex}. 
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{Final Project Report/newpipeline.pdf}
+    \caption{Multi-Layer Machine Learning Pipeline for Descriptive and Predictive Analytics}
+    \label{fig:pipelinex}
+\end{figure}
+\subsection{Stage I: Data Cleanup}
+Because MPOP data comes in long format and with information for each labs and for each entry of assay (HCPCS) codes, the data was first filtered for the following labs provider types: Independent Diagnostic Testing Facility (IDTF), Clinical Laboratory, Pathology. In addition, the HCPCS code was filtered for codes starting with 8 to isolate Pathology and laboratory procedures. Finally the table was pivoted to generate labs (NPI) x HCPCS codes matrix where each entry reflects total service i.e total volume ran for each assay by each lab in that year. 
+
+Preprocessing of data for PCA first involved filling 0s to any empty entries followed by dropping of columns with identical values across labs (i.e 0 variance). The data was then log1p transformed to rescale data that range from 10x to 1E7. Finally, \textsc{scikit-learn} module \textsc{StandardScaler} was used to scale the assay volume data for each assay across all the labs. The result is the assay utilization matrix, $\mathbf{X} \in \mathbb{R}^{14340 \times 1080}$ where 14340 represents number of labs and 1080 represents number of distinct assays provided.
+
+Furthermore, NPI values in the assay utilization matrix is used to decode laboratory information via the NPPES metadata table which was converted to SQL database for ease of access. Likewise, HCPCS code in the assay utilization matrix is used to decode assay info including assay description and rate(\$) using CLFS table.  
+\subsection{Stage II: Dimensionality Reduction via PCA}
+ Since  $\mathbf{X}$ has $d = 1080$ (unique lab tests), PCA is applied to reduce multicollinearity and reduce dimension for a sparse matrix. The covariance matrix was calculated as follows:
+\[
+\mathbf{C} = \frac{1}{n} \mathbf{X}^T \mathbf{X}
+\]
+The top $k$ eigenvectors are chosen such that 90\% of data variance is captured:
+\[
+\frac{\sum_{j=1}^{k} \lambda_j}{\sum_{j=1}^{d} \lambda_j} \ge 0.90
+\]
+This transforms high-dimensional assay counts into for example ``high volume" v. ``low volume" as well as latent ``Service Profiles" (such as ``Molecular Testing Profile" vs. a ``Routine Chemistry Profile").
+
+\subsection{Stage III: Lab Segmentation (KMEANS and GMM)}
+KMeans clustering is a heuristic algorithm where given a number of clusters, the existing data points are categorized as to minimize the distance between the points and their designate cluster center. Specifically, given $m$ data points where $\text x^i \in \mathbb R^{n}$, $i=1,\dots, m$, $K$-means clustering algorithm will group them into $k$ clusters by minimizing the distortion function over $\{ r^{ij}, \mu^j \}$
+	\begin{equation}
+		J = \frac{1}{mk}\sum_{i=1}^m\sum_{j=1}^k r^{ij} \|\text x^i-\mu^j\|^2,
+		\label{J_def}
+	\end{equation}
+where $r^{ij}=1$ if $\text x^i$ belongs to the $j$-th cluster and $r^{ij}=0$ otherwise. When using the squared Euclidean distance $\|\text x^i-\mu^j\|^2$ as the dissimilarity function, the centroid that minimizes the distortion function $J$  for given assignments $r^{ij}$ are given by
+    \begin{equation}
+    \mu^j=\frac{\sum_i r^{ij} \text x^i}{\sum_i r^{ij}},
+    \end{equation}
+where, $\mu^j$ is the center of $j$-th cluster.
+
+Gaussian Mixture Models (GMM) is a soft clustering method and provides a probabilistic assignment $\gamma_{ik}$ for each lab $i$ to a cluster $k$:
+\[
+p(\mathbf{x}) = \sum_{k=1}^{K} \pi_k \mathcal{N}(\mathbf{x} \mid \bm{\mu}_k, \bm{\Sigma}_k)
+\]
+The covariance term $\Sigma$ in the GMM equation means that the density of points around cluster center $\mu_k$ strongly influences cluster center which is not the case in KMeans. GMM tries to maximize the likelihood that the data was generated by a given set of mixture of Gaussian distributions. K-Means, however, minimizes the Within-Cluster Sum of Squares (WCSS):
+$$WCSS = \sum_{i=1}^{k} \sum_{x \in C_i} ||x - \mu_i||^2$$
+
+KMeans was planned to be performed to cluster PCA transformed data to obtain initial center points for Gaussian Mixture Models (GMM) and as a baseline comparison to GMM clustering. However, KMeans performed superior to GMM in clustering as evident by effective clustering of certain subset of 12204 labs into 25 clusters. GMM clustered 62\% of all labs into 1 cluster while having 14 clusters with single lab clusters. Two metrics, normalized entropy ($H_{norm}$)
+\[H_{norm} = -\frac{\sum_{i=1}^{k} p_i \ln(p_i)}{\ln(k)}, \qquad p_i=\frac1k,
+\]
+where $p_i$ is the proportion of labs in cluster $i$ of all clusters $k$ and coeffecient of variation ($CV = \sigma_{sizes}/\mu_{sizes}$), is used to measure distribution of labs across clusters and can be compared between KMeans and GMM methods.
+\begin{table}[ht]
+\centering
+\caption{Clustering Performance Metrics: Partition Uniformity}
+\label{tab:clustering_metrics}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Model} & \textbf{CV} & \textbf{$H_{norm}$} \\
+\midrule
+K-Means & 2.19 & 0.535 \\
+GMM     & 3.12 & 0.418 \\
+\bottomrule
+\end{tabular}
+\end{table}
+Here, KMeans has higher entropy and lower CV than GMM signifying clustering of more diverse sets of laboratories and fewer extreme cluster size disparity. Therefore, KMeans was chosen as the best clustering method for this project. In this PCA transformed datasets of laboratories, the distribution is heavy tailed which means presence of extreme outliers and leads GMM to cluster majority of non-outlier labs into a single large cluster. KMeans is much more rigid and does not look at data density and therefore breaking large datasets into more uniform clusters.  
+Metadata from the POS file (e.g., Hospital vs. Independent) is then used to label these clusters.
+\subsection{Temporal Drift and other behavior categorization metrics}
+Using longitudinal data across reporting years, Z-score normalization was applied to the lab’s PCA transformed location ($y_{i,t}$)  with respect to the cluster centroid.
+\[
+Z_{i,t} = \frac{y_{i,t} - \mu_{i,b}}{\sigma_{i,(b)}},
+\]
+where $i$ refers to specific lab, $b$ refers to baseline year and $t$ refers to a selected year.
+Persistent positive Z-scores indicate labs changing either their assay menu, volume or both, while negative or stable Z-score indicates stable lab that is behaving more similar to its cluster center.
+
+Lab behavior trends were evaluated and categorized into various groups in order to flag any labs that has seen unusually aggressive growth of testing volume and radical change in menu composition particularly towards more expensive tests. This is important for anomalous testing detection which is an important issue at CMS and Medicare. 
+Cost weighted drift metrics was calculated as follows:
+\[
+    \text{Lab\_Cost\_Level}_{i,t} = \vec{P}_{i,t} \cdot \vec{C}_t 
+\]
+where $\vec{P}_{i,t}$ is the lab's PCA coordinates in year $t$, and $\vec{C}_t$ is the cost intensity vector for that year. 
+Cost intensity is defined as:
+\[
+    C_t = \text{Loadings}^T_{2018} \times \text{Price\_Vector}_t
+\]
+Also to quantify whether menu offering has changed over the years, cosine of the angle between PCA weights from baseline year $2018$ to year $t$ can be used as a similarity measure. 
+\[
+    \text{similarity} = \cos(\theta) = \frac{\mathbf{P_{2018}} \cdot \mathbf{P_t}}{\|\mathbf{P_{2018}}\| \|\mathbf{P_t}\|}
+\]
+When converted to 1-similarity, then 1 indicates identical menu and 0 indicates orthogonal menu offerings.
+We can categorize different lab behavior by taking slope of Z-drift, Cost-drift and Cosine-drifts over 2018 to 2023 to categorize lab behaviors as follows: 
+\enumerate{
+\item Scale-Up by performing higher volumes of same assay menu
+\subitem Most likely organic growth.
+\item Upcoding or Unbundling tests
+    \subitem Running similar assays but more expensive versions
+\item Strategic Pivot/Menu Transformation
+    \subitem Complete change of assay menu likely new business model shift.
+\item Aggressive Outliers
+    \subitem Explosive growth in assay volume with expensive new menus. \subitem Potential high risk of fraudulent activities.
+}
+
+In terms of Z-drift (volume based menu drift with respect to cluster menu), cost-drift and cosine-drift, the above categories are expected to show the following behavior.
+Summary Matrix for the 4 types of shifts are as follows:
+
+\begin{table}[H]
+\begin{center}
+\caption{Metrics (and percentiles) used to categorize diagnostic laboratories}
+\begin{tabular}{|c|c|c|c|c|c|}\hline
+Category &Z-Slope(Cluster)& Vol-Slope&Cost-Slope(\$)&Cosine-Drift(Menu)\\\hline
+1. Scale Up &High (75\%)&Med (70\%) &Med (75\%)&Low/Med($<$70\%)\\
+2. Upcoding &High(75\%)&Low/Med($<$70\%)&Med (75\%)&Low/Med($<$70\%)\\
+3. Aggressive &High (75\%)& High (95\%) &High (90\%)&High(90\%)\\
+4. Transformation &High(75\%)&Med($<$95\%)&Low/Med($<$90\%)&Med(70\%)\\
+5. Stable/Contraction &Low/Med($<$75\%)&Low/Med($<$70\%)&Low/Med($<$75\%)&Low/Med($<$70\%)\\\hline
+\end{tabular}
+\label{tab:features}
+\end{center}
+\end{table}
+The Z-slope reflects overall how far the labs are moving away from their assigned cluster compared to baseline at 2018, while cost drifts are cost weighted movement away from baseline 2018 levels. Cosine drift purely looks at the menu component changes and volume drift looks at overall trend of assay volumes being  run compared to 2018 levels. Combination of these 4 metrics will provide insights into laboratory behaviors useful for categorization as well as identification of suspicious outliers. 
+\subsection{Supervised Predictive Engine}
+Although the above categorization of laboratory behavior may enable governmental entities to detect fraudulent behaviors or broad trends for policy and budget purposes, assay manufacturers approach behaviors as "customer intelligence". Assay Reagent Manufacturers are broadly interested in predicting demand for their assays to minimize supply disruption but also underlying behaviors of their customers. The following are some of the most valueable business questions:\\
+\begin{itemize}
+    \item Which customers are increasing/decreasing overall reagent consumption?
+    \item Which customers  are likely to adopt higher-margin assays?
+    \item Which customers are operationally unstable?
+\end{itemize}
+These questions can be converted to key metrics as shown in table below. 
+\begin{table}[H]
+\centering
+\caption{Target Variables for Laboratory Commercial Intelligence Modeling}
+\small
+\renewcommand{\arraystretch}{1.2}
+
+\begin{tabular}{
+p{2.2cm} 
+>{\centering\arraybackslash}p{4.8cm}
+p{5.8cm} 
+>{\raggedright\arraybackslash}p{3.2cm}
+}
+\hline
+\textbf{Target} & \textbf{Formula} & \textbf{Business Meaning} & \textbf{Model Type} \\
+\hline
+
+\textbf{TRV} \newline
+(Total\newline Raw \newline Volume)
+&
+\[
+TRV_{i,t} =
+\sum_{h=1}^{m} V_{i,h,t}
+\]
+&
+Measures the total annual assay testing volume performed by a laboratory. Captures overall operational scale, utilization growth, and market expansion or contraction.
+&
+Classification
+{\scriptsize
+\begin{itemize}[leftmargin=*, noitemsep]
+    \item 1: Growing ($+50\%$ Change)
+    \item 2: Contracting ($-50\%$ Change)
+    \item 0: Stable Otherwise
+\end{itemize}
+}
+\\
+\hline
+
+\textbf{ERBR} \newline
+(Estimated Reagent Burn Rate)
+&
+\[
+ERBR_{i,t} =
+\sum_{h=1}^{m}
+V_{i,h,t} \times R_h
+\]
+&
+Reagent demand intensity for laboratory $i$ at time $t$. Captures expected utilization of all assay consumable (higher for complex assays).
+&
+Regression
+
+\\
+
+\hline
+
+\textbf{AVI} \newline
+(Assay Volatility Index)
+&
+\[
+AVI_i =
+\frac{\sigma(V_{i,t})}
+{\mu(V_{i,t})}
+\]
+&
+Measures longitudinal instability in assay utilization. High values indicate difficult forecasts, stock planning risk, and changing testing behavior.
+&
+Regression
+\\
+\hline
+\textbf{HMRI} \newline
+(High-Margin Reagent Mix Index)
+&
+\[
+HMRI_{i,t} =
+\frac{
+\sum_{h \in H} V_{i,h,t}
+}{
+\sum_h V_{i,h,t}
+}
+\]
+&
+Measures proportion of assay volume derived from high-margin specialty testing.
+&
+Classification
+{\scriptsize
+\begin{itemize}[leftmargin=*, noitemsep]
+    \item $1$: $\ge90$th percentile
+    \item $0$: Otherwise
+\end{itemize}
+}
+\\
+\hline
+\textbf{RES} \newline
+(Re-imbursement Efficiency Score)
+&
+\[
+RES_{i,t} =
+\frac{
+\sum_h V_{i,h,t} \cdot P_h
+}{
+\sum_h V_{i,h,t}
+}
+\]
+&
+Average reimbursement billed per assay. Identifies laboratories with optimized reimbursement strategy, premium testing mix, and lower price sensitivity(higher more .
+&
+Regression
+\\
+\hline
+ \multicolumn{4}{l}{\footnotesize \textbf{Note:} $i$=NPI code, $t$=year, $h$=HCPCS code, $V$= assay run volume, $P$=Price per assay run, $R$=reagent utilization factor} \\
+\end{tabular}
+\label{tab:target_variables}
+\end{table}
+The Americal Medical Association groups ranges of HCPCS codes into general category of procedures as follows.
+\begin{table}[H]
+\centering
+\caption{HCPCS Laboratory and Pathology Code Categories}
+\begin{tabular}{ll}
+\hline
+\textbf{HCPCS Code Range} & \textbf{Category} \\
+\hline
+80047--80081 & Organ or Disease Oriented Panels \\
+80143--80377 & Therapeutic Drug Assays \\
+80305--80142 & Presumptive Drug Class Screening \\
+80400--80439 & Evocative/Suppression Testing \\
+80503--80506 & Pathology Clinical Consultations \\
+81000--81099 & Urinalysis Procedures \\
+81105--81160 & Tier 1 Molecular Pathology (General) \\
+81161--81383 & Tier 1 Molecular Pathology (Gene-Specific) \\
+81400--81408 & Tier 2 Molecular Pathology \\
+81410--81471 & Genomic Sequencing Procedures \\
+81500--81599 & Multianalyte Assays with Algorithmic Analyses \\
+82009--84998 & Chemistry Procedures \\
+85002--85999 & Hematology and Coagulation \\
+86000--86849 & Immunology Procedures \\
+86850--86999 & Transfusion Medicine \\
+87003--87999 & Microbiology Procedures \\
+88000--88099 & Anatomic Pathology (Post-Mortem) \\
+88104--88199 & Cytopathology Procedures \\
+88230--88299 & Cytogenetic Studies \\
+88300--88399 & Surgical Pathology \\
+88720--88749 & In Vivo Laboratory Procedures \\
+89049--89240 & Other Pathology and Laboratory Procedures \\
+89250--89398 & Reproductive Medicine Procedures \\
+\hline
+\end{tabular}
+\label{tab:hcpcs_categories}
+\end{table}
+The reagent utilization factor or weights ($R$) describes the complexity of a test based on number of consumables. Here it was estimated  for each test categories as follows:
+\begin{table}[H]
+\centering
+\caption{Reagent Utilization Weight Categories}
+\small
+\begin{tabular}{p{2cm} p{3cm} p{8cm}}
+\hline
+\textbf{Weight Range} & \textbf{Interpretation} & \textbf{Representative Assays / Characteristics} \\
+\hline
+
+\textbf{1--2}
+&
+Low Complexity
+&
+Routine chemistry, complete blood count (CBC), urinalysis assays etc.. using inexpensive bulk reagents/minimal specialized consumables.
+\\
+
+\hline
+
+\textbf{3--5}
+&
+Moderate Complexity
+&
+Immunology, microbiology, toxicology assays etc.. requiring specialized reagents, QCs, instrument complexity
+\\
+
+\hline
+
+\textbf{6--8}
+&
+High Complexity
+&
+Surgical pathology, molecular pathology etc.. involving proprietary probes, antibodies, amplification reagents, and specialized workflows.
+\\
+
+\hline
+
+\textbf{9--10}
+&
+Very High Complexity
+&
+Genomic sequencing and multianalyte algorithmic assays requiring sequencing chemistries, advanced instrumentation, bioinformatic integration, and high-cost consumables.
+\\
+
+\hline
+
+\end{tabular}
+\label{tab:reagent_weight_categories}
+\end{table}
+The revenue/price of assays can be used to categorize assays into 6 buckets as described below. Price of $>$\$200 is defined as High-Margin assays.  
+\begin{table}[H]
+\centering
+\caption{Assay Categorization by Price Range}
+\begin{tabular}{|l|l|l|}
+\hline
+\textbf{Price of assays, $P$ (\$)} & \textbf{Categories} & \textbf{High-Margin, $H$}\\ \hline
+0 -- 20 & Commodity / Routine & No \\ \hline
+20 -- 50 & Standard Diagnostic & No \\ \hline
+50 -- 200 & Specialized Testing & No\\ \hline
+200 -- 500 & Advanced Molecular / Pathology & Yes  \\ \hline
+500 -- 2000 & Premium Genomic / Esoteric & Yes \\ \hline
+2000+ & Ultra-High Revenue / Reference Lab & Yes \\ \hline
+\end{tabular}
+
+\label{tab:test_categories}
+\end{table}
+
+Using metrics presented in Table~\ref{tab:features}) distinct models were tested for their ability to predict outcomes of labs in 2023 using 2018-2022 data with a 80\%-20\% train-Assay split. The models tested were: Gradient Boosted Tree Classification, Random Forest, K-Nearest Neighbor, Logistic Regression, and Linear SVM models. The predicted outcome $Y_{i,t}$ for the 2023 year was converted to binary class:
+
+Using 80-20 test/train split the classifiers were compared on precision, recall and F1 scores. Scores were evaluated individually for labs and averaged for various clusters as well. To understand the meaning of scores a confusion table is presented here to provide reference for various types of scores classifying performance of prediction outcomes.
+\begin{table}[H]
+\begin{center}
+\begin{tabular}{|c|c|c|}
+\hline
+ & \textbf{Predicted: 1} & \textbf{Predicted: 0} \\ \hline
+\textbf{Actual: 1} & TP & FN \\ \hline
+\textbf{Actual: 0} & FP & TN \\ \hline
+\end{tabular}
+\end{center}
+\end{table}
+\begin{table}[h]
+\centering
+\caption{Summary Table of performance scores and their definitions.}
+\label{tab:metrics_summary}
+\renewcommand{\arraystretch}{2} % Increases row height
+\begin{tabular}{|l|l|c|}
+\hline
+\textbf{Metric} & \textbf{Focus} & \textbf{Formula} \\ \hline
+Accuracy & Overall correctness & $\displaystyle \frac{TP + TN}{TP + TN + FP + FN}$ \\ \hline
+Precision & Quality of positive predictions & $\displaystyle \frac{TP}{TP + FP}$ \\ \hline
+Recall & Quantity of positive captures & $\displaystyle \frac{TP}{TP + FN}$ \\ \hline
+F1-Score & Harmonic mean of Precision \& Recall & $\displaystyle 2 \cdot \frac{\text{Precision} \cdot \text{Recall}}{\text{Precision} + \text{Recall}}$ \\ \hline
+\end{tabular}
+\end{table}
+\section{Result Evaluation}
+\subsection{Test Types and Cost Summary}
+In 2018 there were 1377 types of different tests (based on HCPCS code) ran and billed to CMS. This number had grown to 1518 different tests by 2023. Comparison of test rates/revenues between 2018 v 2023 shows stagnant/ slight contraction.
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{Final Project Report/boxplot_testratecomparison.png}
+\caption{Boxplot comparison of Laboratory test cost rates.}
+\label{fig: cost_boxplot}
+\end{figure}
+ANOVA testing for equivalence of mean yielded F-statistics ($F$) of 2.26 at $p$-value of 0.125. Therefore, the difference in means is not statistically significant. Additionally, Kruskal-Wallis statistic ($H$) for the comparison of the two medians is 2.26 at $p$-value 0.13. Therefore the difference is not statistically significant.\\  
+The breakdown of test categories (as presented in table~\ref{tab:hcpcs_categories}) in 2018 are presented below and shows increasing growth in specialized testing i.e microbiology, immunology and Tier 1 biospies. 
+\begin{figure}[H]
+\centering
+\includegraphics[width=1\textwidth]{Final Project Report/labtest_category_2018_2023.png}
+\caption{Laboratory test categories available in 2018 and 2023}
+\label{fig: type_histogram}
+\end{figure}
+Cost based histogram shows the distribution of billed cost per run of various assays in 2018 and 2023 below unadjusted for inflation. The breakdown in test costs appear to have maintained through the 5 years.
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{Final Project Report/labtestcost_histogram_2018_2023.png}
+\caption{Histogram of cost of Laboratory tests less than \$500}
+\label{fig: cost_histogram}
+\end{figure}
+Based on the pricing ranges shown in Table~\ref{tab:test_categories} tests using 2018 and 2023
+prices are mapped as follows:
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{Final Project Report/labtestcost_category_2018_2023.png}
+\caption{Laboratory tests pricing broken down by key categories}
+\label{fig: cost_category}
+\end{figure}
+As expected testing growth was observed in lowest priced ``Routine" testing followed by ``Specialized", ``pathology" and ``reference" lab testings.  
+\subsection{Laboratory Testing Summary}
+In this analysis, 2018 data is treated as baseline data. In that year there were 14340 Labs running a total of 1080 different diagnostic tests. By 2023, there were 14,443 labs running 1208 different diagnostic tests. Because only HCPCS code starting with ``8" is used from each lab, no molecular PCR techniques are included in this analysis. Therefore distortion from COVID-19 is greatly minimized aside from code HCPCS\# 87635 which refers to a probe amplification technique run in minimal levels compared to total assay volume levels as shown below.
+\begin{table}[H]
+\centering
+\caption{Annual Test Volume Summary compared to COVID-19 amplification test}
+\label{tab:volume_test_data}
+\renewcommand{\arraystretch}{1.4}
+\begin{tabular}{|c|l|l|c|}
+\hline
+\textbf{Year} & \textbf{Total Volume} & \textbf{Test Sparsity} & \textbf{COVID Amp} \\ \hline
+2018 & 240,187,153 & 15,241,310 & 0 \\ \hline
+2019 & 242,854,576 & 15,313,688 & 0 \\ \hline
+2020 & 219,803,687 & 15,726,758 & 144,518 \\ \hline
+2021 & 231,432,924 & 16,195,693 & 84,537 \\ \hline
+2022 & 229,357,306 & 16,807,481 & 97,145 \\ \hline
+2023 & 240,586,387 & 17,160,694 & 575,810 \\ \hline
+\multicolumn{4}{l}{\small Note: Test Sparsity refers to total \# of tests with no runs for all labs.} \\
+\end{tabular}
+\end{table}
+The table above also shows the impact of COVID\-19 on lab testing with reduction in testing of 20 million from 2019 to 2020. This reduction appears to have fully rebounded by 2023 with total Assay volume of 240 million. However, Assay sparsity did not appears to have been affected meaningfully. If COVID-19 testing had affected types of assays performed then this sparsity would have increased in 2020. However, the increase was only 400K from 2019.  This shows that although total lab testing was impacted by COVID\-19 pandemic, proportionality of testing menus likely was not significantly impacted by COVID-19. 
+Log1p transformed 2018 volume data is visualized and presented below. Of the 1080 total assays offered, Labs appear to only offer few assays and some assays were offered at high label by majority of labs (likely to be routine blood tests).  
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{Final Project Report/Assay_volume_heatmap_2018.png}
+    \caption{2018 Log1p transformed Assay volume by lab and tests} 
+    \label{fig:log1p}
+\end{figure}
+As seen above, the matrix is mostly sparse with certain patterns of assays consistently run more than 100 times (Log1p of 3).
+As a sparse matrix, most labs never run most of the total available Assay type. In fact, the table below shows the top 20 assays ($>$1000 runs per lab) performed by most labs in 2018. Tissue biopsies is the most common type of testing performed by 2700+ labs in the country. 
+\begin{table}[H]
+\centering
+\caption{Assay Utilization and Clinical Descriptions for 2018 from 14340}
+\label{tab:high_volume_tests}
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{|l|l|c|}
+\hline
+\textbf{HCPCS} & \textbf{Assay Description} & \textbf{Lab Count} \\ \hline
+88305 & Tissue exam by pathologist (Level IV) & 2,758 \\ \hline
+85025 & Complete blood count (CBC), automated & 650 \\ \hline
+80053 & Comprehensive metabolic panel & 608 \\ \hline
+80061 & Lipid panel & 492 \\ \hline
+84443 & Thyroid stimulating hormone (TSH) & 487 \\ \hline
+83036 & Hemoglobin A1c & 434 \\ \hline
+85610 & Prothrombin time (PT) & 391 \\ \hline
+80048 & Basic metabolic panel & 378 \\ \hline
+82306 & Vitamin D, 25-hydroxy & 331 \\ \hline
+81001 & Urinalysis, automated with microscopy & 300 \\ \hline
+84439 & Thyroxine; free (Free T4) & 297 \\ \hline
+87086 & Urine culture, colony count & 279 \\ \hline
+82607 & Vitamin B-12 & 272 \\ \hline
+83735 & Magnesium & 259 \\ \hline
+80307 & Drug screen, presumptive & 250 \\ \hline
+84550 & Uric acid; blood & 227 \\ \hline
+83540 & Iron & 226 \\ \hline
+82043 & Albumin; urine (Microalbumin) & 225 \\ \hline
+88341 & Immunohisto/cytochem, add'l antibody & 222 \\ \hline
+87186 & Microbe susceptible, MIC & 221 \\ \hline
+\multicolumn{3}{l}{\small Note: Top 20 frequent run assays (volume$>$1000) by \# of labs.} \\
+\end{tabular}
+\end{table}
+The 5 metrics outlined in Table~\ref{tab:target_variables} for 2023 is summarized below. 
+\begin{table}[H]
+\centering
+\caption{Statistical Summary of 2023 Metrics}
+\label{tab:summary_stats_2023}
+\begin{tabular}{|l|r|r|r|r|r|}
+\hline
+\textbf{Metric} & \textbf{ERBR} & \textbf{AVI} & \textbf{RES} & \textbf{HMRI} & \textbf{TVR} \\ \hline
+count & 14,443 & 14,443 & 14,443 & 14,443 & 14,340 \\ \hline
+mean & 35,674.7 & 27.4 & 10.2 & 0.0 & 14,984\\ \hline
+std & 379,564.2 & 3.0 & 110.5 & 0.1 & 229,487 \\ \hline
+min & 0.0 & 15.3 & 0.0 & 0.0 & 0 \\ \hline
+25\% & 1,847.5 & 26.6 & 0.0 & 0.0 & 0 \\ \hline
+50\% & 4,960.0 & 28.3 & 0.0 & 0.0 & 894 \\ \hline
+75\% & 9,760.5 & 29.1 & 1.3 & 0.0 & 2,043 \\ \hline
+max & 22,165,390.0 & 34.7 & 6,449.1 & 1.0 & 13,934,950 \\ \hline
+\end{tabular}
+\end{table}
+Here, ERBR (Reagent Burn Rate) and Total Raw volume displays massive right-skewness with mean significantly higher than the median values while several orders of magnitude higher maximum values compared to 75th percentile data. This is inline with small number of large laboratories drive most of testing and assay consumable consumption. While RES (Reimbursement Efficiency Score) and HMRI (High Margin Reagent Mix Index) are highly sparse with only select few labs performing these premium tests. Assay Volatility Index (AVI) however appears to be symmetrically distributed across labs suggesting a stable and predictable metric across labs which would enable identification any outlier labs with strong confidence.  
+\subsection{PCA Transformation Result}
+After PCA transformation on the baseline 2018 data, top 267 eigenvectors explaining 90\% of variance was saved. Sample plot of top two Principle components is shown below.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{Final Project Report/lab_clustering_pca_baseline_unlabeled.png}
+    \caption{PCA projection of 2018 lab assay volume on first 2 Principle components..}
+    \label{fig:pca}
+\end{figure}
+Loading weights i.e eigenvectors coefficient in the top 2 Principal components were also plotted and top 30 largest weights (as determined from squared sum distance from origin) were labeled with the corresponding test. There are variety of different types of assays with outsized influence in the top 2 Principle components including antibody testing, bacterial testing, hormone testing metabolic testing etc.. reflecting of wide categories of assays (Figure~\ref{fig:loading}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{Final Project Report/pca_loadings_baseline.png}
+    \caption{PCA loadings of 2 Principle components and identified top 30 assay weights}
+    \label{fig:loading}
+\end{figure}
+\subsection{KMeans Clustering of Labs}
+K-Means clustering was performed in several stages mimicking Heirarchical clustering to cluster laboratories using volume and types of assays data for 2018. The overall workflow is presented below.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\textwidth]{Final Project Report/lab_segmentation_flow.png}
+    \caption{Multi-Layer KMeans clustering results}
+    \label{fig:kmeansflow1}
+\end{figure}
+ For the initial KMeans clustering, optimum K parameter for K-Means clustering  was determined by slope of WCSS reduction as shown below. 
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\textwidth]{Final Project Report/kmeans_elbow_with_slope.png}
+    \caption{KMeans elbow plot to determine optimal K for initial round of clustering.}
+    \label{fig:kmeans1}
+\end{figure}
+The point at which WCSS slope (in absolute terms) plateaued was identified as the optimal ``elbow point" for KMeans. This first round of clustering yielded clusters and number of associated labs in Table~\ref{tab:kmeans_detailed1}. Several single labs are isolated along with few lab clusters ($<$10 labs) all with millions in annual assay volume and considered as ``Whale" labs due their assay volume sizes. Regional differences in national labs (i.e Labcorps, Quest) also separated them into different clusters. Overall, this first level of KMeans clustering clustered labs mainly by assay volume and found 10 clusters comprised of 26 labs that are large regional/national labs. 
+\begin{table}[H]
+\centering
+\caption{KMeans Cluster Volume and Identification of Lab and assay Volume in 2018.}
+\label{tab:kmeans_detailed1}
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{|c|c|l|r|}
+\hline
+\textbf{Cluster} & \textbf{NPI} & \textbf{Name / Status} & \textbf{Avg. Volume} \\ \hline
+0 & Multiple & Group Average (755 Labs) & 8,022\\ \hline
+1 & 1891731626 & QUEST DIAGNOSTICS CLINICAL LAB & 7,367,841 \\ \hline
+2 & Multiple & Group Average (5555 Labs) & 2,286 \\ \hline
+3 & Multiple & LAB CORPORATIONS of AMERICA (3 Labs) & 5,316,570 \\ \hline
+4 & 1134277494 & BIOREFERENCE HEALTH, LLC & 4,311,456 \\ \hline
+5 & Multiple & Group Average (13 Labs) & 2,626,097 \\ \hline
+6 & 1194769497 & CLINICAL PATHOLOGY LABS, INC. & 3,883,062 \\ \hline
+7 & Multiple & Group Average (7541 Labs) & 3,103 \\ \hline
+8 & Multiple & Group Average (6 Labs) & 3,235,537 \\ \hline
+9 & Multiple & Group Average (389 Labs) & 116,283 \\ \hline
+10 & 1548370745 & MEMPHIS PATHOLOGY LABORATORY & 1,435,204 \\ \hline
+11 & 1619376316 & TRUE HEALTH DIAGNOSTICS, LLC & 1,257,377 \\ \hline
+12 & Multiple & LAB CORPORATIONS of AMERICA (8 Labs) & 4,379,532 \\ \hline
+13 & Multiple & Group Average (3 Labs) & 111,590 \\ \hline
+14 & Multiple & Group Average (61 Labs) & 478,693 \\ \hline
+15 & 1275971707 & LABSOLUTIONS LLC & 260,812 \\ \hline
+\end{tabular}
+\end{table}
+The first level KMeans clustering yielded to second level KMeans clustering with remaining 14,314 labs. 
+Second level of KMeans clustering was performed similarly with various K clusters and optimal elbow point was determined as follows. 
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\textwidth]{Final Project Report/kmeans_elbow_with_slope_lowmid.png}
+    \caption{KMeans elbow plot to determine optimal K for second round of clustering of ``Mid-Volume" labs.}
+    \label{fig:kmeans2}
+\end{figure}
+The result of the clustering is shown in Table ~\ref{tab:kmeans2}. Cluster 0 \& 2 were two large clusters while the rest are smaller volume regional labs (TX: Cluster 13 \& NY/NJ: Cluster 8) with some key specialized labs like cluster 11 ``Sleep Specialist" and cluster 4 group of Biopsy labs. 
+\begin{table}[H]
+\centering
+\caption{KMeans Laboratory Cluster Summary}
+\label{tab:kmeans2}
+\renewcommand{\arraystretch}{0.9}
+\begin{tabular}{|c|c|l|r|l|}
+\hline
+\textbf{Cluster} & \textbf{NPI} & \textbf{Name/Status} & \textbf{Avg. Vol} & \textbf{Avg Top 3 Tests} \\ \hline
+0 & Multiple & Group Avg (7290 Labs) & 2,665 & --- \\ \hline
+1 & Multiple & Group Avg (720 Labs) & 8,174 & Tissue IV / Flow / IHC (addl) \\ \hline
+2 & Multiple & Group Avg (4914 Labs) & 2,230 & --- \\ \hline
+3 & Multiple & Group Avg (3 Labs) & 4,619,396 & CMP / CBC (auto) / Lipid \\ \hline
+4 & Multiple & Group Avg (793 Labs) & 3,616 & Tissue IV / IHC (addl) / IHC (1st) \\ \hline
+5 & Multiple & Group Avg (85 Labs) & 195,159 & CBC (auto) / CMP / Lipid \\ \hline
+6 & Multiple & Group Avg (3 Labs) & 744,030 & CMP / CBC (auto) / Lipid \\ \hline
+7 & Multiple & Group Avg (391 Labs) & 55,658 & CMP / CBC (auto) / Lipid \\ \hline
+8 & Multiple & Group Avg (6 Labs) & 899,900 & CMP / CBC (auto) / Lipid \\ \hline
+9 & 1619913449 & UNILAB CORPORATION & 3,432,397 & CMP / CBC (auto) / Lipid \\ \hline
+10 & Multiple & Group Avg (30 Labs) & 427,648 & CMP / CBC (auto) / Lipid \\ \hline
+11 & 1245402569 & QUALITY SLEEP SPEC. & 76,786 & Volatiles / Carbamaz. / Felbamate \\ \hline
+12 & Multiple & Group Avg (65 Labs) & 242,028 & CBC (auto) / CMP / Lipid \\ \hline
+13 & Multiple & Group Avg (10 Labs) & 1,689,040 & CMP / CBC (auto) / Lipid \\ \hline
+14 & 1942226006 & SYSTEM COORD. SERV. & 193,905 & CMP / PT Time / CBC (no diff) \\ \hline
+15 & 1790721538 & QUEST LAB in TX & 2,806,718 & CMP / CBC (auto) / Lipid \\ \hline
+\end{tabular}
+\end{table}
+Cluster 0 \& 2 were then re\-ran through a final round of KMeans clustering. Again optimal K value was determined using decrease in WCSS as shown below. 
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{Final Project Report/kmeans_elbow_with_slope_microlab.png}
+    \caption{KMeans elbow plot to determine optimal K for third round of clustering of Small-Volume ``micro" labs.}
+    \label{fig:kmeans3}
+\end{figure}
+Of 26 clusters identified, 14 clusters were comprised of single labs. These labs and their disease focus are presented below. 
+\begin{table}[H]
+\centering
+\caption{Laboratory KMeans Clusters and Clinical Disease Axis (Updated)}
+\label{tab:disease_axis_updated}
+\renewcommand{\arraystretch}{1.5}
+\begin{tabular}{|c|c|l|l|}
+\hline
+\textbf{NPI} & \textbf{K} & \textbf{Lab Name} & \textbf{Clinical Disease Axis} \\ \hline
+1851347942 & 3 & Sanesco International & Endocrinology / Adrenal-Stress Response \\ \hline
+1134438427 & 4 & Veracyte & Oncology / Thyroid Cytopathology \\ \hline
+1043344435 & 5 & Beiotheranostics & Oncology (Unknown Primary) / Toxicology \\ \hline
+1730628439 & 6 & OXY-GEN Lab & Genetics / PGx (Drug Metabolism \& Clotting) \\ \hline
+1487604930 & 8 & Private Clinic & Oncology / Urology (Prostate Focus) \\ \hline
+1487632998 & 9 & GENEDX & Genetics / Germline Cancer Risk (BRCA/APC) \\ \hline
+1821253584 & 10 & AGENDIA & Oncology / Breast Cancer Prognostics \\ \hline
+1790894715 & 12 & Riordan Clinic & Metabolic / Thyroid \& Testosterone Health \\ \hline
+1538507819 & 15 & RCA Lab Srvc. & Infectious Disease / Molecular Microbiology \\ \hline
+1669484473 & 16 & Myriad Genetic Lab & Genetics / Colorectal \& Breast Risk \\ \hline
+1801197256 & 18 & Esoterix Genetic Lab & Obstetrics / Prenatal Screening \\ \hline
+1831156538 & 20 & Private Clinic & Hematology / Multiple Myeloma Screening \\ \hline
+1679513345 & 21 & Spectracell Lab & Metabolic / Micronutrients \& Heavy Metals \\ \hline
+1316206220 & 23 & INVITAE Corp. & Genetics / Hereditary Cancer Syndromes \\ \hline
+\end{tabular}
+\end{table}
+These lab serve unique disease specialty and were therefore clustered individually as ``lone wolf". Since these labs averaged 30K assay runs in 2018, they were not identified in the initial KMeans clustering. Examining the remaining 12 clusters shows clusters consisting of large laboratories running on average 6K assays ~\ref{tab:cluster_assay_desc}. These are individual clincs or small labs serving much smaller populations. The following are the top 3 assays by disease. 
+\begin{table}[h]
+\centering
+\caption{Laboratory Cluster Utilization and Assay Descriptions}
+\label{tab:cluster_assay_desc}
+\renewcommand{\arraystretch}{1.5}
+\begin{tabular}{|c|c|r|l|}
+\hline
+\textbf{Cluster} & \textbf{Count} & \textbf{Avg. Vol} & \textbf{Top 3 Tests} \\ \hline
+0 & 256 & 4,308.27 & Tissue IV / IHC (addl) / IHC (1st) \\ \hline
+1 & 49 & 35,366.53 & Infectious DNA / Candida DNA / Staph DNA \\ \hline
+2 & 2,877 & 1,832.77 & Tissue IV / IHC (addl) / Tissue V \\ \hline
+7 & 266 & 4,641.78 & Protein E-phoresis / Immunofix E-phoresis / Protein E-phoresis Other \\ \hline
+11 & 1162 & 2,315.64 & Tissue IV / IHC (addl) / IHC (1st) \\ \hline
+14 & 405 & 5,289.69 & CMP / CBC (auto) / Lipid Panel \\ \hline
+17 & 2901 & 1,923.15 & Tissue IV / IHC (addl) / IHC (1st) \\ \hline
+19 & 58 & 2,789.81 & Tissue IV / IHC (addl) / Protein E-phoresis \\ \hline
+24 & 3689 & 2,424.43 & Tissue IV / Manual Quant (FISH) / Manual Quant (FISH addl) \\ \hline
+25 & 521 & 1,716.34 & Tissue IV / IHC (addl) / IHC (1st) \\ \hline
+\end{tabular}
+\end{table}
+These clustering of baseline 2018 state of clincal laboratory diagnostic assay survey provides a bench mark to track lab behaviors across time.
+\subsection{Lab behavior trend metrics}
+The first laboratory behavior metric determined was the Z-drift.  
+\begin{figure}[H]
+    \centering
+    \begin{overpic}[width=0.85\textwidth]{Final Project Report/intra_cluster_average z-drift trend.png}
+        \put(10,15){\includegraphics[width=0.8\textwidth]{Final Project Report/intra_cluster_average z-drift trend_filtered.png}}
+    \end{overpic}
+    \caption{Intracluster average Z-drift trend. Overlaid displays filtered clusters with significant drifts.}
+\end{figure}
+The Z-drift tracks movement of each lab or lab clusters from their baseline 2018 centers. As shown above, few labs were significantly drifting in the positive Z direction indicating the lab cluster as a whole has transformed significantly in their assay specialty/offering as compared to 2018 baseline.
+
+Other three metrics for lab categorization were Raw Volume, Cost (\$) weighted and Cosine scores drifts over 5 years. To better understand how individual labs were drifting, slopes of each metric drifts were plotted against each other and labs were color coded by their baseline cluster affiliation at baseline. 
+
+Plot of  $Z$-slope v. Raw Total Volume shows most labs seemed to have decreased assay run volumes as they moved away from their baseline cluster centers.   
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{Final Project Report/voldrift_2018to2023_individuallabs.png}
+    \caption{Plot of Laboratory assay menu cost-weighted behavior}
+    \label{fig:volplot}
+\end{figure}
+
+Comparison of $Z$-slope v. Cost drift slope shows even split among labs belonging to various clusters moving into offering both cheaper or more expensive assay offerings as compared to baseline.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{Final Project Report/costdrift_2018to2023_individuallabs.png}
+    \caption{Plot of Laboratory assay menu cost-weighted behavior}
+    \label{fig:pipeline}
+\end{figure}
+
+Interestingly, plotting $Z$-slope v. Cosine slope shows most labs have changed their menus over the years significantly from their baseline even if overall Z-Drift were only slightly positive. This could be due to contracting assay volumes observed in Figure ~\ref{fig:volplot} offsetting menu changes.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{Final Project Report/cosinedrift_2018to2023_individuallabs.png}
+    \caption{Plot of Laboratory assay menu behavior}
+    \label{fig:pipeline}
+\end{figure} 
+In order to better understand the laboratory behaviors, distributions of the above mentioned metrics are as follows. 
+\begin{table}[H]
+\centering
+\caption{Summary Statistics of lab trend metrics 2018-2023}
+\begin{tabular}{lrrrr}
+\toprule
+ & \textbf{Vol Slope} & \textbf{Z-drift slope} & \textbf{Cost Slope} & \textbf{Cosine Slope} \\
+\midrule
+count & $14320$ & $14320$ & $14320$ & $14320$ \\
+mean  & $-396$  & $0.01$     & $-13.59$   & $0.09$     \\
+std   & $11975$ & $0.27$     & $995$   & $0.08$     \\
+min   & $-687259$ & $-5.06$  & $-36836$ & $-0.12$    \\
+$25\%$ & $-217$  & $-0.04$    & $-93$   & $0.03$     \\
+$50\%$ & $-58$   & $0.00$     & $-3$    & $0.08$     \\
+$75\%$ & $20$    & $0.05$     & $78$    & $0.14$     \\
+max   & $517796$ & $7.03$     & $21925$ & $0.37$     \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Histogram of all metrics are also shown below:
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{Final Project Report/histogram_all metrics.png}
+    \caption{Histogram of Laboratory behavior metrics over 2018-2023}
+    \label{fig:pipeline}
+\end{figure} 
+The summary statistics reveal that assay volumes and costs have decrease for the most part for majority of labs between 2018 and 2023. In terms of Z-drift from the 2018 cluster centers, most labs appear to have remained at similar distance with slope of $\pm0.05$ while total assay run volume shows that most labs trended between -200 to 20 per year. Cost weighted runs also trended between -93 to 78 per year. All of these three metrics have a long tail as seen in the histogram which suggest outliers/anomalous behavior. Cosine based similarity index trended as a right skewed distribution suggesting most labs having changed certain portions of their menu over the years. 
+
+Summary results of lab categorization based on baseline of 2018 and trends of the above describe metrics up to 2023 are as follows:
+\begin{table}[H]
+\begin{center}
+\caption{Summary of Laboratory behavior trends (2018-2013).}
+\vspace{0.1in}
+\begin{tabular}{|c|c|}\hline
+Category & Number of Labs\\\hline
+Aggressive Growth with new Assay menu&22\\
+Higher Cost Assay Migration (Potential Upcoding Tests)&201\\
+Scaling Up/Volume Growth on existing Assay Menu&1835\\
+Stable/Contraction&12329\\
+Strategic Pivot (Menu Transformation)&92\\\hline
+\end{tabular}
+\end{center}
+\end{table}
+The following heatmap shows the breakdown of lab category based on 2018 clusters. 
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{Final Project Report/cluster_category_heatmap.png}
+    \caption{Heatmap of cluster wise categories of Laboratory behavior}
+    \label{fig:pipeline}
+\end{figure}
+Here it is clear that most of the large labs i.e ``Whales" have stayed stable with their Assay menus while few scaling up. While most of the aggressive testing growth was seen in small `Micro" labs which could make it interesting to examine the labs and changes to their assay menus.  
+
+Looking at plots of various categories and comparing assay volume run in 2018 v. 2013 better elucidates the categorization. Looking at Aggressive growth labs, the assay menu in 2023 is radically different from 2018.
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.9\textwidth}
+    \centering
+    \includegraphics[width=.9\textwidth]{Final Project Report/Assay_volume_heatmap_2018_aggressive.png}
+    \caption{2018}
+  \end{subfigure}
+  
+  \begin{subfigure}[b]{0.9\textwidth}
+    \centering
+    \includegraphics[width=.9\textwidth]{Final Project Report/Assay_volume_heatmap_2023_aggressive.png}
+    \caption{2023}
+  \end{subfigure}
+  \caption{Aggressive Growth Lab Assay Menu comparison}
+\end{figure}
+Examining selected labs in this category illustrates this aggressive growth clearly. The table below shows information on 2018 volume/cost rate for assays compared to 2023.
+\begin{table}[H]
+\centering
+\caption{Summary of assays and volume changed for select ``Aggressive" category labs between 2018 and 2023.}
+\vspace{0.1in}
+\begin{tabularx}{\textwidth}{|c|c|c|X|c|} \hline
+Year & NPI & Total Assay Volume & Top 3 assays & Rates \\ \hline
+2018 & 1043244726 & 7121 & Complete CBC w/ auto diff WBC; Comp Metabolic Panel; Assay Thyroid Stim Hormone & \$9.59/\$13.04/\$20.75 \\ \hline
+2023 & 1043244726 & 36451 & NOS DNA Amp;IHC slide; COVID DNA Amp; Candida DNA Amp & \$43.33/\$93.21/\$43.33 \\ \hline
+2018 & 1154492247 & 5373 & Cytp urne 3-5 probes; Cytopath Cell Tech; Cytp urine probe cmptr & \$642.43/\$69.82/\$536.26 \\ \hline
+2023 & 1154492247 & 105334 & DNA Amp; DNA Amp Probe; M.tuberculo DNA Amp Probe & \$43.33/\$43.33/\$43.33 \\ \hline
+2018 & 1467642611 & 1324 & Tissue Exam; IHC slide; IHC stain & \$70.20/\$93.21/\$17.66 \\ \hline
+2023 & 1467642611 & 670200 & Metabolic Panel; CBC w/ auto diff WBC; Lipid Panel & \$13.04/\$9.59/\$16.53 \\ \hline
+\end{tabularx}
+\end{table}
+
+In contrast labs that grew volume on the same assay menu shows similar pattern but increased intensity reflective of assay volume growth.
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.9\textwidth}
+    \centering
+    \includegraphics[width=.9\textwidth]{Final Project Report/Assay_volume_heatmap_2018_scaleup.png}
+    \caption{2018}
+  \end{subfigure}
+  
+  \begin{subfigure}[b]{0.9\textwidth}
+    \centering
+    \includegraphics[width=.9\textwidth]{Final Project Report/Assay_volume_heatmap_2023_scaleup.png}
+    \caption{2023}
+  \end{subfigure}
+  \caption{Scaleup Growth Lab Assay Menu comparison}
+\end{figure}
+\subsection{Predicting Total Raw Volume (TVR)}
+Using only 2018-2022 from above as assay data, a longitudinal prediction model was generated using RandomForest, LogsiticRegression, SVM and KNN. Comparison of prediction models using drift slopes of the 4 metrics (Z-drift, Volume drift, Cost drift, Cosine Similarity drift) shows XGBoost classifier model to perform better overall. 
+\begin{table}[H]
+\centering
+\caption{Initial Classifier Comparison: Baseline Drift Slopes Only}
+\label{tab:baseline_comparison}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Classifier} & \textbf{Precision\textsuperscript} & \textbf{Recall\textsuperscript} & \textbf{F1-Score\textsuperscript} & \textbf{Accuracy} \\
+\midrule
+XGBoost             & 0.32 & 0.34 & 0.28 & 0.71 \\
+Random Forest       & 0.31 & 0.33 & 0.28 & 0.71 \\
+KNN                 & 0.40 & 0.36 & 0.34 & 0.69 \\
+Logistic Regression & 0.40 & 0.33 & 0.28 & 0.71 \\
+Linear SVM          & 0.40 & 0.33 & 0.28 & 0.71 \\
+\bottomrule
+\addlinespace
+\end{tabular}
+\end{table}
+To improve prediction scores, additional predictors were added including log1p transformed total assay volume ran in 2022 as well as means and standard deviations of assay volumes between 2018-2022. As shown below, these feature additions drastically improved prediction scores.
+\begin{table}[H]
+\centering
+\caption{XGBoost Optimization: Feature Evolution and Class Balancing}
+\label{tab:xgboost_evolution}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Feature Set / Parameters} & \textbf{Precision} & \textbf{Recall} & \textbf{F1-Score} & \textbf{Accuracy} \\
+\midrule
+1. Baseline (Drift Slopes)        & 0.36 & 0.13 & 0.19 & 69\% \\
+2. Add Log1p 2022 Volume          & 0.59 & 0.38 & 0.46 & 75\% \\
+3. Add Mean \& SD (2018--2022)    & \textbf{0.62} & 0.37 & 0.46 & 75\%\\ 
+4. Final: Scale Pos Weight (2.4)  & 0.50 & \textbf{0.55} & \textbf{0.52} & 71\% \\
+\bottomrule
+\addlinespace
+\end{tabular}
+\end{table}
+Compared to KNN model below, XGBoost classification performed the best in predicting next year overall assay volume levels for each of the 14340 labs. 
+\begin{table}[H]
+\centering
+\caption{KNN Optimization: Feature Evolution and Scale Sensitivity}
+\label{tab:knn_evolution}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Feature Set / Parameters} & \textbf{Precision} & \textbf{Recall} & \textbf{F1-Score} & \textbf{Accuracy} \\
+\midrule
+1. Baseline (Drift Slopes)        & 0.34 & 0.25 & 0.29 & 65\% \\
+2. Add Log1p 2022 Volume          & 0.49 & \textbf{0.39} & 0.43 & 71\% \\
+3. Add Mean \& SD (2018--2022)    & 0.49 & \textbf{0.39} & 0.43 & 71\% \\
+\bottomrule
+\addlinespace
+\end{tabular}
+\end{table}
+Due to class imbalance of having majority stable labs in 2023 training and assay data sets, a Scale Pos Weight of 2.4 (assay sets were 2045 stable, 823 unstable) was added to XGBoost model which did not yield any substantial model performance.
+\subsection{Conclusion}
+This data processing pipeline, behavior metric generation and development of prediction models revealed unique landscape of diagnostic labs over the United States. Using publicly available data and sophisticated machine learning and statistical methods, key insights were extracted from a large and sparse datasets. Future studies using additional categorical, geographical and demographic statistics may enable stronger model development of diagnostic landscape and help answer key questions regarding disease burden, public/private partnership and efficient resource allocation to create a healthy population. 
+\end{document}

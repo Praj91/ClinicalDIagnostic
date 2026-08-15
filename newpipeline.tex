@@ -1,0 +1,93 @@
+\documentclass[tikz,border=10pt]{standalone}
+
+\usepackage{tikz}
+\usetikzlibrary{positioning, arrows.meta}
+
+\begin{document}
+
+\begin{tikzpicture}[
+    node distance=1.2cm,
+    font=\small,
+    box/.style={
+        rectangle, 
+        draw, 
+        rounded corners, 
+        align=center, 
+        minimum width=4.8cm, 
+        minimum height=1.3cm
+    },
+    widebox/.style={
+        rectangle, 
+        draw, 
+        rounded corners, 
+        align=center, 
+        minimum width=10.5cm, 
+        minimum height=1.1cm
+    },
+    arrow/.style={
+        -{Latex[length=3mm]}, 
+        thick
+    }
+]
+
+% Top level nodes
+\node[widebox, fill=gray!10] (data) {
+\textbf{Raw Data Sources} \\ 
+HCPCS Codes \quad Volume \quad NPI Master Mapping (2018--2023)
+};
+
+\node[widebox, fill=blue!10, below=of data] (clean) {
+\textbf{Stage I: Data Merging \& Scaling} \\ 
+Pivot Tables \quad Log1p scaled data
+};
+\node[widebox, fill=blue!15, below=of clean] (pca) {
+\textbf{Stage II: Feature Enginering} \\ 
+PCA Dimensionality Reduction 
+};
+
+\node[widebox, fill=blue!20, below=of pca] (kmeans) {
+\textbf{Stage III: Segmentation} \\ 
+KMeans Clustering
+};
+
+% Parallel Workflows - No Convergence
+\node[box, fill=orange!10, below left=1.2cm and -4cm of kmeans] (predictive) {
+\textbf{Track A: Predictive Modeling} \\ 
+Supervised Classifications from 2018-2022 drift \\
+\textit{(Volume, $Z$, Cost, Cosine Slope)}\\
+\textit{Evaluating 2023 Forecasts}
+};
+
+\node[box, fill=purple!15, below right=1.2cm and -4cm of kmeans] (behavioral) {
+\textbf{Track B: Behavioral Categorization} \\ 
+Actual 2018-2023 Drift \\
+\textit{(Volume, $Z$, Cost, Cosine Slope)}
+};
+
+% Separate Outputs
+\node[box, draw=orange, thick, below=1.0cm of predictive] (pred_out) {
+\textbf{Model Evaluation} \\
+Precision, Recall, F1-Scores
+};
+
+\node[box, draw=purple, thick, below=1.3cm of behavioral] (risk_out) {
+\textbf{Actionable Risk Labels} \\
+Aggressive Growth \quad Upcoding \\
+Strategic Pivots \quad Stable
+};
+
+% Arrows
+\draw[arrow] (data) -- (clean);
+\draw[arrow] (clean) -- (pca);
+\draw[arrow] (pca) -- (kmeans);
+% Split to A
+\draw[arrow] (kmeans.south) -- ++(0,-0.6) -| (predictive.north);
+\draw[arrow] (predictive) -- (pred_out);
+
+% Split to B
+\draw[arrow] (kmeans.south) -- ++(0,-0.6) -| (behavioral.north);
+\draw[arrow] (behavioral) -- (risk_out);
+
+\end{tikzpicture}
+
+\end{document}
